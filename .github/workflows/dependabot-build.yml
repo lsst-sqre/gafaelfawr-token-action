@@ -38,15 +38,20 @@ name: Rebuild dist/ for Dependabot PRs
 # - GitHub isolates Dependabot-triggered workflows: only Dependabot *secrets*
 #   are exposed, but Actions *configuration variables* (the `vars` context) ARE
 #   available (GitHub enabled this for the dependabot actor in March 2023). So:
-#     * CI_GH_APP_PRIVATE_KEY must be a DEPENDABOT SECRET here (it's sensitive).
-#       No other workflow reads it, so it is not needed as an Actions secret.
-#     * CI_GH_APP_CLIENT_ID is read from `vars` — store it as a repository (or
-#       org) configuration VARIABLE, not a secret (a non-sensitive identifier).
+#     * DIST_BUILD_APP_PRIVATE_KEY must be a DEPENDABOT SECRET here (it's
+#       sensitive). No other workflow reads it, so it is not needed as an
+#       Actions secret.
+#     * DIST_BUILD_APP_CLIENT_ID is read from `vars` — store it as a repository
+#       configuration VARIABLE, not a secret (a non-sensitive identifier).
 # - Pushing the rebuilt bundle with the App token (rather than the default
 #   GITHUB_TOKEN) is what gives the new commit a fresh CI run; a GITHUB_TOKEN
 #   push would not re-trigger CI.
-# - CI_GH_APP_CLIENT_ID / CI_GH_APP_PRIVATE_KEY are the lsst-sqre org App
-#   variable/secret names, provisioned on this repository.
+# - The App is dedicated to this job: it is installed on this repository
+#   only and holds the Contents (read and write) permission and nothing else.
+#   It is not on any ruleset's bypass list, so it cannot move or delete tags.
+#   Do not substitute an App that is shared with other repositories or
+#   services. See "Dist build GitHub App" in README.md.
+# - The App token is requested with `contents: write` on this repository only.
 
 # No GITHUB_TOKEN permissions by default; each job declares what it needs.
 # The push is made with the App token, not the GITHUB_TOKEN.
@@ -65,7 +70,7 @@ jobs:
     # a genuine Dependabot-triggered push. On a maintainer's push or this
     # workflow's own App-token rebuild push, the actor isn't dependabot[bot], so
     # the workflow skips cleanly instead of failing on the Dependabot-only
-    # CI_GH_APP_PRIVATE_KEY secret being unavailable.
+    # DIST_BUILD_APP_PRIVATE_KEY secret being unavailable.
     if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
     permissions:
       contents: read
@@ -119,19 +124,25 @@ jobs:
       # This job is Dependabot-triggered, so it reads the Dependabot secret.
       - name: Show App private key fingerprint
         env:
-          PRIVATE_KEY: ${{ secrets.CI_GH_APP_PRIVATE_KEY }}
+          PRIVATE_KEY: ${{ secrets.DIST_BUILD_APP_PRIVATE_KEY }}
           SECRET_STORE: Dependabot
         run: |
           set -o pipefail
           if [ -z "$PRIVATE_KEY" ]; then
-            echo "::error::CI_GH_APP_PRIVATE_KEY is not set in this repository's $SECRET_STORE secrets."
+            echo "::error::DIST_BUILD_APP_PRIVATE_KEY is not set in this repository's $SECRET_STORE secrets."
             exit 1
           fi
-          fingerprint=$(printf '%s\n' "$PRIVATE_KEY" \
-            | openssl rsa -pubout -outform DER 2>/dev/null \
-            | openssl sha256 -binary | openssl base64)
-          echo "CI_GH_APP_PRIVATE_KEY ($SECRET_STORE secret) fingerprint: SHA256:$fingerprint"
-          echo "\`CI_GH_APP_PRIVATE_KEY\` ($SECRET_STORE secret) fingerprint: \`SHA256:$fingerprint\`" >> "$GITHUB_STEP_SUMMARY"
+          # Informational only: a key that openssl cannot read here (for
+          # example one stored with escaped newlines) may still be accepted
+          # by create-github-app-token, so warn and carry on.
+          if fingerprint=$(printf '%s\n' "$PRIVATE_KEY" \
+            | openssl rsa -pubout -outform DER \
+            | openssl sha256 -binary | openssl base64); then
+            echo "DIST_BUILD_APP_PRIVATE_KEY ($SECRET_STORE secret) fingerprint: SHA256:$fingerprint"
+            echo "\`DIST_BUILD_APP_PRIVATE_KEY\` ($SECRET_STORE secret) fingerprint: \`SHA256:$fingerprint\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Could not compute the fingerprint of DIST_BUILD_APP_PRIVATE_KEY ($SECRET_STORE secret): openssl could not read it as a PEM private key (see its error above). Continuing, because this step is informational."
+          fi
 
       # Fetch and vet the untrusted artifact BEFORE the App token is minted.
       # It is extracted into an empty directory outside the workspace, so
@@ -165,8 +176,11 @@ jobs:
         id: token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ vars.CI_GH_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CI_GH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.DIST_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DIST_BUILD_APP_PRIVATE_KEY }}
+          # Limit the token to what the push needs. Without `owner` or
+          # `repositories` it is already scoped to this repository.
+          permission-contents: write
 
       - name: Resolve App bot user id
         id: app-user

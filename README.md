@@ -169,22 +169,38 @@ The repository commits the bundled `dist/`, because GitHub runs the action strai
 
 CI also runs an end-to-end smoke test (`token-smoke-test` in `ci.yml`): it executes the action from the checkout's committed `dist/` against roundtable-dev's Gafaelfawr, then presents the token to Gafaelfawr's `token-info` route to check that it authenticates as this repository's bot user with the scopes and expiration the action reported. It depends on a GitHub project for `lsst-sqre/gafaelfawr-token-action` registered in roundtable-dev's Gafaelfawr, but not on which scopes that project grants. Fork PRs skip the job because they never receive an ID token.
 
-### Dependabot automation (Rubin Squarebot)
+### Dist build GitHub App
 
-One Dependabot automation workflow authenticates as the [**Rubin Squarebot** GitHub App](https://github.com/apps/rubin-squarebot) rather than the default `GITHUB_TOKEN`:
+One Dependabot automation workflow authenticates as a GitHub App rather than the default `GITHUB_TOKEN`. The App is dedicated to this repository: it is installed here only and holds the **Contents: Read and write** repository permission and nothing else. The workflow mints a short-lived App token via [`actions/create-github-app-token`](https://github.com/actions/create-github-app-token), limited to `contents: write` on this repository:
 
 - **`dependabot-build.yml`** rebuilds `dist/` on a Dependabot PR and pushes the result back to the PR branch. The push is made with the App token so that it re-triggers CI, which a `GITHUB_TOKEN` push would not. The build and the push are separate jobs: `rebuild-dist` runs the freshly bumped dependencies with a read-only token and no secrets, and `push-dist` mints the App token and commits the uploaded bundle without running any dependency code.
 
 Dependabot PRs are not merged automatically. Once CI is green a maintainer reviews the update, including the rebuilt `dist/`, and merges it.
 
-The App is identified by a non-sensitive client ID and authenticated with a private key:
+**Required configuration.** The App is identified by a non-sensitive client ID and authenticated with a private key:
 
 | Name | Kind | Used by |
 | ---- | ---- | ------- |
-| `CI_GH_APP_CLIENT_ID` | Actions **variable** | `dependabot-build.yml` (variables are available in Dependabot-triggered runs) |
-| `CI_GH_APP_PRIVATE_KEY` | **Dependabot** secret | `dependabot-build.yml` (Dependabot `pull_request` context) |
+| `DIST_BUILD_APP_CLIENT_ID` | Actions **variable** (`vars`) | `dependabot-build.yml` (variables are available in Dependabot-triggered runs) |
+| `DIST_BUILD_APP_PRIVATE_KEY` | **Dependabot** secret | `dependabot-build.yml` (Dependabot `pull_request` context) |
 
 The private key is stored only in the Dependabot secret store, which is the one a Dependabot-triggered workflow reads. No workflow reads it from the Actions secret store.
+
+Keep the App to this one job. Do not install it on other repositories, do not give it further permissions, and do not add it to a ruleset's bypass list: the floating `vX` tag is moved by the deploy key in the `release` environment, not by this App. Do not point the workflow at an App that is shared with other repositories or services.
+
+To create the App (an organization owner does this once):
+
+1. In the organization settings, open **Developer settings > GitHub Apps > New GitHub App**.
+2. Give it a name that says what it is for, such as `gafaelfawr-token-action-dist-build`, and use this repository's URL as the homepage. Turn the webhook off.
+3. Under **Repository permissions**, set **Contents** to **Read and write**. Leave everything else at **No access**.
+4. Choose **Only on this account**, create the App, and generate a private key.
+5. Install the App on the organization with **Only select repositories**, selecting this repository alone.
+6. Store the configuration, then delete the downloaded key file:
+
+   ```sh
+   gh variable set DIST_BUILD_APP_CLIENT_ID --repo lsst-sqre/gafaelfawr-token-action --body '<client id from the App settings page>'
+   gh secret set DIST_BUILD_APP_PRIVATE_KEY --repo lsst-sqre/gafaelfawr-token-action --app dependabot < <downloaded key>.pem
+   ```
 
 The `push-dist` job starts with a "Show App private key fingerprint" step that prints the SHA256 fingerprint of the key it read, in the log and the job summary. It is the same `SHA256:…` value that GitHub lists for each private key on the App's settings page, so a key can be matched there when it needs to be revoked or rotated. The fingerprint is a hash of the public half of the key and is not sensitive.
 
