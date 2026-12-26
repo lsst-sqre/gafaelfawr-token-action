@@ -22,7 +22,7 @@ jobs:
 
       - name: Get a Gafaelfawr token
         id: gafaelfawr
-        uses: lsst-sqre/gafaelfawr-token-action@v1
+        uses: lsst-sqre/gafaelfawr-token-action@3a6b364dc51542333a0f0f556b4951d3c41629f0 # v1.0.0
         with:
           base-url: https://roundtable.lsst.cloud
           scopes: exec:linkcheck
@@ -38,12 +38,42 @@ jobs:
 No token or secret is stored in the repository.
 The repository must be registered with the environment's Gafaelfawr first (see [Requirements](#requirements)).
 
+The examples pin the action to the commit of a release rather than to a tag (see [Pinning the action](#pinning-the-action)).
+
 The token can also be passed to another action through its inputs:
 
 ```yaml
       - uses: example/some-action@v1
         with:
           token: ${{ steps.gafaelfawr.outputs.token }}
+```
+
+## Pinning the action
+
+Reference the action by the full commit SHA of a release, with the version in a trailing comment:
+
+```yaml
+- uses: lsst-sqre/gafaelfawr-token-action@3a6b364dc51542333a0f0f556b4951d3c41629f0 # v1.0.0
+```
+
+The step runs in a job that holds `id-token: write`, so it should run exactly the code that was reviewed for that release. A commit SHA names one immutable commit. The floating major tag (`v1`) moves with every release, and `lsst-sqre/gafaelfawr-token-action@v1` picks up each new release without a change in your repository.
+
+The SHA of each release is the commit its `vX.Y.Z` tag points to, shown on the [releases page](https://github.com/lsst-sqre/gafaelfawr-token-action/releases) and by:
+
+```sh
+gh api repos/lsst-sqre/gafaelfawr-token-action/commits/v1.0.0 --jq .sha
+```
+
+Let Dependabot keep the pin current. With the version comment in place it updates the SHA and the comment together:
+
+```yaml
+# .github/dependabot.yml
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
 ```
 
 ## Inputs
@@ -57,7 +87,7 @@ The token can also be passed to another action through its inputs:
 Request only the scopes that the job needs, so that a token that leaks from one job cannot be used for everything the repository is allowed to do:
 
 ```yaml
-      - uses: lsst-sqre/gafaelfawr-token-action@v1
+      - uses: lsst-sqre/gafaelfawr-token-action@3a6b364dc51542333a0f0f556b4951d3c41629f0 # v1.0.0
         id: gafaelfawr
         with:
           base-url: https://roundtable.lsst.cloud
@@ -174,6 +204,7 @@ Changelog fragments accumulate in `changelog.d/` as work merges, and are collect
    - `verify` rebuilds and verifies that `dist/` matches `src/`, and verifies that no uncollected fragments remain in `changelog.d/` and that `CHANGELOG.md` has a non-empty `## X.Y.Z` section, failing the release otherwise;
    - `release` waits for approval in the `release` environment, then moves the floating `vX` tag to the tagged commit and creates a GitHub Release using the changelog section as the notes.
 4. Approve the `release` job from the workflow run page (**Review deployments**).
+5. Update the pinned SHA in this README's examples to the new release.
 
 Release tags are permanent: a tag ruleset blocks moving or deleting `vX.Y.Z` tags, and releases are immutable. If a release is wrong, fix it in a new version.
 
