@@ -28,23 +28,23 @@ name: Rebuild dist/ for Dependabot PRs
 #   The artifact is treated as untrusted data: it is extracted outside the
 #   workspace and checked (regular, non-hidden files only) before the App
 #   token exists, then copied over a cleared dist/.
-#   What this does NOT protect: the *content* of the bundle. A compromised
-#   dependency can still emit a malicious dist/, which is then committed and
-#   (for minor/patch updates) auto-merged; reviewing that remains the job of
-#   the Dependabot cooldown, the lockfile, and whoever cuts the next release.
+#   What this does NOT protect: the *content* of the bundle. The rebuilt dist/
+#   is produced by the updated dependencies, so it is committed unreviewed.
+#   Nothing merges a Dependabot PR automatically: reviewing the dependency
+#   update and the dist/ diff is the job of whoever merges the PR, backed by
+#   the Dependabot cooldown and the lockfile.
 #
 # IMPORTANT: Dependabot credential requirements
 # - GitHub isolates Dependabot-triggered workflows: only Dependabot *secrets*
 #   are exposed, but Actions *configuration variables* (the `vars` context) ARE
 #   available (GitHub enabled this for the dependabot actor in March 2023). So:
 #     * CI_GH_APP_PRIVATE_KEY must be a DEPENDABOT SECRET here (it's sensitive).
-#       It must ALSO exist as an Actions secret for dependabot-auto-merge.yml,
-#       which runs in workflow_run context and cannot read Dependabot secrets.
+#       No other workflow reads it, so it is not needed as an Actions secret.
 #     * CI_GH_APP_CLIENT_ID is read from `vars` — store it as a repository (or
 #       org) configuration VARIABLE, not a secret (a non-sensitive identifier).
 # - Pushing the rebuilt bundle with the App token (rather than the default
-#   GITHUB_TOKEN) is what gives the new commit a fresh CI run and lets
-#   dependabot-auto-merge proceed; a GITHUB_TOKEN push would not re-trigger CI.
+#   GITHUB_TOKEN) is what gives the new commit a fresh CI run; a GITHUB_TOKEN
+#   push would not re-trigger CI.
 # - CI_GH_APP_CLIENT_ID / CI_GH_APP_PRIVATE_KEY are the lsst-sqre org App
 #   variable/secret names, provisioned on this repository.
 

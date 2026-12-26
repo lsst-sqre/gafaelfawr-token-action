@@ -141,23 +141,22 @@ CI also runs an end-to-end smoke test (`token-smoke-test` in `ci.yml`): it execu
 
 ### Dependabot automation (Rubin Squarebot)
 
-The Dependabot automation workflows authenticate as the [**Rubin Squarebot** GitHub App](https://github.com/apps/rubin-squarebot) rather than the default `GITHUB_TOKEN`:
+One Dependabot automation workflow authenticates as the [**Rubin Squarebot** GitHub App](https://github.com/apps/rubin-squarebot) rather than the default `GITHUB_TOKEN`:
 
-- **`dependabot-build.yml`** rebuilds `dist/` on a Dependabot PR and pushes the result back to the PR branch. The push is made with the App token so that it re-triggers CI, which a `GITHUB_TOKEN` push would not.
-- **`dependabot-label.yml`** labels each Dependabot PR with its semver update type.
-- **`dependabot-auto-merge.yml`** enables squash auto-merge for patch and minor Dependabot PRs once CI is green.
+- **`dependabot-build.yml`** rebuilds `dist/` on a Dependabot PR and pushes the result back to the PR branch. The push is made with the App token so that it re-triggers CI, which a `GITHUB_TOKEN` push would not. The build and the push are separate jobs: `rebuild-dist` runs the freshly bumped dependencies with a read-only token and no secrets, and `push-dist` mints the App token and commits the uploaded bundle without running any dependency code.
+
+Dependabot PRs are not merged automatically. Once CI is green a maintainer reviews the update, including the rebuilt `dist/`, and merges it.
 
 The App is identified by a non-sensitive client ID and authenticated with a private key:
 
 | Name | Kind | Used by |
 | ---- | ---- | ------- |
-| `CI_GH_APP_CLIENT_ID` | Actions **variable** | both workflows |
+| `CI_GH_APP_CLIENT_ID` | Actions **variable** | `dependabot-build.yml` (variables are available in Dependabot-triggered runs) |
 | `CI_GH_APP_PRIVATE_KEY` | **Dependabot** secret | `dependabot-build.yml` (Dependabot `pull_request` context) |
-| `CI_GH_APP_PRIVATE_KEY` | **Actions** secret | `dependabot-auto-merge.yml` (`workflow_run` context, which cannot read Dependabot secrets) |
 
-The private key must be stored in both secret stores under the same name.
+The private key is stored only in the Dependabot secret store, which is the one a Dependabot-triggered workflow reads. No workflow reads it from the Actions secret store.
 
-To tell which of the App's keys this repository holds, both workflows start with a "Show App private key fingerprint" step that prints the key's fingerprint to the job log and summary. It is the same `SHA256:…` value that GitHub lists for each private key on the App's settings page, so a key can be matched there when it needs to be revoked or rotated. The fingerprint is a hash of the public half of the key and is not sensitive. The two workflows read different secret stores, so differing fingerprints mean the stores are out of sync.
+The `push-dist` job starts with a "Show App private key fingerprint" step that prints the SHA256 fingerprint of the key it read, in the log and the job summary. It is the same `SHA256:…` value that GitHub lists for each private key on the App's settings page, so a key can be matched there when it needs to be revoked or rotated. The fingerprint is a hash of the public half of the key and is not sensitive.
 
 ### Releasing
 

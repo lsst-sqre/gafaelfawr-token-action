@@ -20,8 +20,8 @@ updates:
       actions:
         patterns:
           - "*"
-        # Restrict the group to minor/patch so a major never lands inside it and
-        # blocks the group's auto-merge; majors split out as individual PRs.
+        # Restrict the group to minor/patch so a major never lands inside it;
+        # majors split out as individual PRs that are reviewed on their own.
         update-types:
           - "minor"
           - "patch"
