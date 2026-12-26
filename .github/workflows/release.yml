@@ -1,27 +1,74 @@
 name: Release
 
+# Publishes a release when a version tag (vX.Y.Z) is pushed: moves the
+# floating major tag (vX) to the tagged commit and creates the GitHub release.
+#
+# The work is split between two jobs by privilege:
+#   * `verify` checks out the tagged commit, installs the dependencies and
+#     runs the build, so it gets a read-only GITHUB_TOKEN that is not
+#     persisted into the checkout, no secrets and no dependency cache. It
+#     hands the release notes on as the `release-notes` artifact.
+#   * `release` moves the major tag and creates the GitHub release. It runs in
+#     the `release` environment, so it waits for a reviewer's approval. It
+#     must NEVER check the repository out into the workspace, run
+#     `pnpm install` or `pnpm build`, or run any other code from the
+#     repository, its dependencies or the artifact. Keep it that way when
+#     editing this file.
+#
+# Credentials:
+# - The floating major tags are covered by a tag ruleset that the GITHUB_TOKEN
+#   cannot bypass. `release` pushes the major tag with a deploy key, stored as
+#   the RELEASE_DEPLOY_KEY secret of the `release` environment so that it is
+#   readable only after the approval.
+# - The GitHub release is created with the GITHUB_TOKEN (`contents: write`).
+#
+# See "Releasing" in README.md.
+
 on:
   push:
-    tags: ['v*']
+    # Full version tags only. The floating major tag also matches `v*`, and
+    # the deploy-key push that moves it would otherwise start this workflow
+    # again for `vX`.
+    tags: ['v*.*.*']
 
-permissions:
-  contents: write
+# No GITHUB_TOKEN permissions by default; each job declares what it needs.
+permissions: {}
 
 jobs:
-  release:
+  # UNPRIVILEGED: runs the repository's code and its dependencies.
+  verify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      # Fail early, before anyone is asked to approve the `release` job, which
+      # repeats this check itself.
+      - name: Verify the tag is a version on main
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not of the form vX.Y.Z. Cannot release."
+            exit 1
+          fi
+          commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($commit) is not on main. Releases are tagged on main."
+            exit 1
+          fi
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
+      # No dependency cache: a release builds from a clean install.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-          cache: pnpm
+          package-manager-cache: false
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -38,7 +85,6 @@ jobs:
       # committed before tagging (see "Releasing" in README.md). This step
       # only verifies that happened and extracts the entry for the release.
       - name: Verify and extract changelog notes
-        id: changelog
         run: |
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
@@ -59,7 +105,8 @@ jobs:
           # `## X` heading, so the section ends at the next anchor as well as
           # the next heading. Blank lines are held back until more content
           # follows, which drops leading and trailing blank lines.
-          NOTES_FILE="$(mktemp)"
+          NOTES_FILE="$RUNNER_TEMP/release-notes/notes.md"
+          mkdir -p "$(dirname "$NOTES_FILE")"
           awk -v ver="$VERSION" '
             $0 ~ "^## "ver"( |$)" {flag=1; next}
             flag && (/^## / || /^<a id=.changelog-/) {exit}
@@ -74,15 +121,93 @@ jobs:
             echo "::error::The '## ${VERSION}' section of CHANGELOG.md is empty."
             exit 1
           fi
-          echo "notes_file=$NOTES_FILE" >> "$GITHUB_OUTPUT"
 
-      - name: Update floating major-version tag
-        uses: nowactions/update-majorver@v1
+      - name: Upload the release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes/notes.md
+          if-no-files-found: error
+          # The release job waits for an environment approval, so the notes
+          # must outlive that wait.
+          retention-days: 30
+
+  # PRIVILEGED: holds the deploy key and a GITHUB_TOKEN with `contents: write`.
+  # Must not run repository or dependency code (see the notes at the top of
+  # this file).
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: write # create the GitHub release
+    steps:
+      # The release notes are the only thing taken from `verify`. They are
+      # used as text, never executed.
+      - name: Download the release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes
+
+      # Git objects only, fetched without credentials into a bare repository
+      # outside the workspace: nothing is checked out. The tag is resolved
+      # from the remote rather than taken from `verify`.
+      - name: Verify the tag is a version on main
+        id: tag
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not of the form vX.Y.Z. Cannot release."
+            exit 1
+          fi
+          git init --quiet --bare "$RUNNER_TEMP/release.git"
+          cd "$RUNNER_TEMP/release.git"
+          git fetch --quiet --no-tags "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
+            "+refs/heads/main:refs/remotes/origin/main" \
+            "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          commit="$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")"
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($commit) is not on main. Releases are tagged on main."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "major-tag=${GITHUB_REF_NAME%%.*}" >> "$GITHUB_OUTPUT"
+
+      # Plain git over SSH with the deploy key. The key is written outside the
+      # workspace, used for this one push and removed when the step ends.
+      - name: Move the floating major-version tag
+        env:
+          DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          RELEASE_COMMIT: ${{ steps.tag.outputs.commit }}
+          MAJOR_TAG: ${{ steps.tag.outputs.major-tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error::RELEASE_DEPLOY_KEY is not set in the release environment. See \"Releasing\" in README.md."
+            exit 1
+          fi
+          ssh_dir="$RUNNER_TEMP/release-ssh"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          install -d -m 700 "$ssh_dir"
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key")
+          # github.com's Ed25519 host key, as published at
+          # https://api.github.com/meta (`ssh_keys`).
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$ssh_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i $ssh_dir/key -o IdentitiesOnly=yes -o IdentityAgent=none -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
+
+          cd "$RUNNER_TEMP/release.git"
+          git push --force "git@github.com:${GITHUB_REPOSITORY}.git" \
+            "${RELEASE_COMMIT}:refs/tags/${MAJOR_TAG}"
+          echo "Moved ${MAJOR_TAG} to ${RELEASE_COMMIT} (${GITHUB_REF_NAME})."
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
             --title "$GITHUB_REF_NAME" \
-            --notes-file "${{ steps.changelog.outputs.notes_file }}"
+            --notes-file "$RUNNER_TEMP/release-notes/notes.md"

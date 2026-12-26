@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    # Full version tags only, so that moving a floating major tag (`v1`) does
+    # not start a second run for the same commit.
+    tags: ['v*.*.*']
   pull_request:
 
 permissions:

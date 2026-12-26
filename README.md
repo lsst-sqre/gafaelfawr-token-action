@@ -170,8 +170,31 @@ Changelog fragments accumulate in `changelog.d/` as work merges, and are collect
    ```
 
    This moves the fragments into a new `## X.Y.Z (date)` section at the top of `CHANGELOG.md` and deletes them. Review and edit the section as needed, then commit and merge to `main`.
-3. Tag `vX.Y.Z` on `main` and push the tag. The `Release` workflow:
-   - rebuilds and verifies that `dist/` matches `src/`;
-   - verifies that no uncollected fragments remain in `changelog.d/` and that `CHANGELOG.md` has a non-empty `## X.Y.Z` section, failing the release otherwise;
-   - updates the floating `vX` tag via `nowactions/update-majorver`;
-   - creates a GitHub Release using that section as the notes.
+3. Tag `vX.Y.Z` on `main` and push the tag. The tag must have exactly that form and point to a commit on `main`. The `Release` workflow then runs two jobs:
+   - `verify` rebuilds and verifies that `dist/` matches `src/`, and verifies that no uncollected fragments remain in `changelog.d/` and that `CHANGELOG.md` has a non-empty `## X.Y.Z` section, failing the release otherwise;
+   - `release` waits for approval in the `release` environment, then moves the floating `vX` tag to the tagged commit and creates a GitHub Release using the changelog section as the notes.
+4. Approve the `release` job from the workflow run page (**Review deployments**).
+
+Release tags are permanent: a tag ruleset blocks moving or deleting `vX.Y.Z` tags, and releases are immutable. If a release is wrong, fix it in a new version.
+
+#### Release configuration
+
+The `release` job runs no code from the repository or its dependencies; the build and the checks happen in `verify`, which has a read-only token and no secrets. The pieces it depends on are repository settings:
+
+| Setting | Purpose |
+| ------- | ------- |
+| `release` environment | Required reviewer, no administrator bypass, deployments limited to `v*.*.*` tags. |
+| `RELEASE_DEPLOY_KEY` secret of the `release` environment | Private half of a deploy key with write access, used only to push the floating `vX` tag. It is readable only by a job running in the environment, so only after approval. |
+| Tag ruleset for `vX.Y.Z` | Blocks updating and deleting version tags. Anyone with write access can still create them. |
+| Tag ruleset for the floating major tags | Restricts creating, updating and deleting `vX` tags to its bypass list, which should hold deploy keys only so that the `release` job is the one way to move them. The `GITHUB_TOKEN` is not on it. |
+
+To create or rotate the deploy key:
+
+```sh
+ssh-keygen -t ed25519 -N '' -C 'gafaelfawr-token-action release' -f release-deploy-key
+gh repo deploy-key add release-deploy-key.pub --repo lsst-sqre/gafaelfawr-token-action --allow-write --title 'Release workflow (major tag)'
+gh secret set RELEASE_DEPLOY_KEY --repo lsst-sqre/gafaelfawr-token-action --env release < release-deploy-key
+rm release-deploy-key release-deploy-key.pub
+```
+
+When rotating, delete the old key with `gh repo deploy-key delete`.
