@@ -33,6 +33,9 @@ name: Rebuild dist/ for Dependabot PRs
 #   Nothing merges a Dependabot PR automatically: reviewing the dependency
 #   update and the dist/ diff is the job of whoever merges the PR, backed by
 #   the Dependabot cooldown and the lockfile.
+# - Runs for npm updates only. On a `github-actions` update both jobs are
+#   skipped, so the updated actions never run with the App private key
+#   before a maintainer has reviewed and merged them (see `rebuild-dist`).
 #
 # IMPORTANT: Dependabot credential requirements
 # - GitHub isolates Dependabot-triggered workflows: only Dependabot *secrets*
@@ -72,7 +75,17 @@ jobs:
     # workflow's own App-token rebuild push, the actor isn't dependabot[bot], so
     # the workflow skips cleanly instead of failing on the Dependabot-only
     # DIST_BUILD_APP_PRIVATE_KEY secret being unavailable.
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
+    #
+    # Branch check: only npm updates (`dependabot/npm_and_yarn/...`) can change
+    # dist/. A `github-actions` update changes the actions that this workflow
+    # itself uses, and a pull_request run takes the workflow file from the
+    # pull request, so without this check the newly bumped, unreviewed
+    # actions would run in `push-dist` beside the App private key. They run
+    # there only after a maintainer has merged the update.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]'
+      && startsWith(github.event.pull_request.head.ref, 'dependabot/npm_and_yarn/')
     permissions:
       contents: read
     steps:
@@ -113,7 +126,10 @@ jobs:
     needs: rebuild-dist
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]'
+      && startsWith(github.event.pull_request.head.ref, 'dependabot/npm_and_yarn/')
     # Everything here authenticates with the App token; same-run artifact
     # downloads don't use the GITHUB_TOKEN.
     permissions: {}
