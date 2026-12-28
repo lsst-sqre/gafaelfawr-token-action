@@ -7,7 +7,8 @@ name: Release
 #   * `verify` checks out the tagged commit, installs the dependencies and
 #     runs the build, so it gets a read-only GITHUB_TOKEN that is not
 #     persisted into the checkout, no secrets and no dependency cache. It
-#     hands the release notes on as the `release-notes` artifact.
+#     hands the release notes on as the `release-notes` artifact, which it
+#     uploads before it installs any dependency.
 #   * `release` moves the major tag and creates the GitHub release. It runs in
 #     the `release` environment, so it waits for a reviewer's approval. It
 #     must NEVER check the repository out into the workspace, run
@@ -76,28 +77,15 @@ jobs:
             exit 1
           fi
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      # No dependency cache: a release builds from a clean install.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Verify dist/ matches source
-        run: |
-          pnpm build
-          if ! git diff --exit-code dist/; then
-            echo "::error::dist/ is out of sync with src/. Cannot release."
-            exit 1
-          fi
-
       # The changelog entry is collected locally with `scriv collect` and
       # committed before tagging (see "Releasing" in README.md). This step
       # only verifies that happened and extracts the entry for the release.
+      #
+      # The notes are the one thing the `release` job takes from this job,
+      # so they are extracted and uploaded here, before the dependencies
+      # are installed: nothing that `pnpm install` or `pnpm build` runs can
+      # change what is published as the release notes. Keep these two
+      # steps ahead of the install.
       - name: Verify and extract changelog notes
         run: |
           TAG="${GITHUB_REF_NAME}"
@@ -145,6 +133,25 @@ jobs:
           # The release job waits for an environment approval, so the notes
           # must outlive that wait.
           retention-days: 30
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # No dependency cache: a release builds from a clean install.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify dist/ matches source
+        run: |
+          pnpm build
+          if ! git diff --exit-code dist/; then
+            echo "::error::dist/ is out of sync with src/. Cannot release."
+            exit 1
+          fi
 
   # PRIVILEGED: holds the deploy key and a GITHUB_TOKEN with `contents: write`.
   # Must not run repository or dependency code (see the notes at the top of
