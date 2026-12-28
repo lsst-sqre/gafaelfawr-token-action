@@ -48,7 +48,8 @@ name: Rebuild dist/ for Dependabot PRs
 #   push would not re-trigger CI.
 # - The App is dedicated to this job: it is installed on this repository
 #   only and holds the Contents (read and write) permission and nothing else.
-#   It is not on any ruleset's bypass list, so it cannot move or delete tags.
+#   It is not on any ruleset's bypass list, so it cannot create, move or
+#   delete a version tag (`vX.Y.Z`) or a floating major tag (`vX`).
 #   Do not substitute an App that is shared with other repositories or
 #   services. See "Dist build GitHub App" in README.md.
 # - The App token is requested with `contents: write` on this repository only.

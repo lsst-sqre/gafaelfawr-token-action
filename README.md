@@ -215,10 +215,10 @@ Changelog fragments accumulate in `changelog.d/` as work merges, and are collect
    uvx scriv collect --version X.Y.Z
    ```
 
-   This moves the fragments into a new `## X.Y.Z (date)` section at the top of `CHANGELOG.md` and deletes them. Review and edit the section as needed, then commit and merge to `main`.
-3. Tag `vX.Y.Z` on `main` and push the tag. The tag must have exactly that form and point to a commit on `main`. The `Release` workflow then runs two jobs:
+   This moves the fragments into a new `## X.Y.Z (date)` section at the top of `CHANGELOG.md` and deletes them. Review and edit the section as needed, then open a pull request. Wait for its `token-smoke-test` check before merging to `main`: Dependabot PRs skip that job, so this is the end-to-end test of the dependency updates in the release.
+3. Tag `vX.Y.Z` on `main` and push the tag with `git` (`git tag vX.Y.Z && git push origin vX.Y.Z`). The tag must have exactly that form and point to a commit on `main`, and only a repository administrator can create it. Do not create the tag by publishing a release from the Releases page: that release is public and permanent before `verify` or the approval has happened. The `Release` workflow then runs two jobs:
    - `verify` rebuilds and verifies that `dist/` matches `src/`, and verifies that no uncollected fragments remain in `changelog.d/` and that `CHANGELOG.md` has a non-empty `## X.Y.Z` section, failing the release otherwise;
-   - `release` waits for approval in the `release` environment, then moves the floating `vX` tag to the tagged commit and creates a GitHub Release using the changelog section as the notes.
+   - `release` waits for approval in the `release` environment, then moves the floating `vX` tag to the tagged commit and creates a GitHub Release using the changelog section as the notes. It moves `vX` forward only: it stops if `vX` points to a commit that is not an ancestor of the tagged one, so approving an older release late, or re-running an old run, cannot take `vX` back. If a GitHub Release already exists for the tag, the job leaves it as it is and still moves `vX`.
 4. Approve the `release` job from the workflow run page (**Review deployments**).
 5. Update the pinned SHA in this README's examples to the new release.
 
@@ -232,7 +232,8 @@ The `release` job runs no code from the repository or its dependencies; the buil
 | ------- | ------- |
 | `release` environment | Required reviewer, no administrator bypass, deployments limited to `v*.*.*` tags. |
 | `RELEASE_DEPLOY_KEY` secret of the `release` environment | Private half of a deploy key with write access, used only to push the floating `vX` tag. It is readable only by a job running in the environment, so only after approval. |
-| Tag ruleset for `vX.Y.Z` | Blocks updating and deleting version tags. Anyone with write access can still create them. |
+| Tag ruleset for `vX.Y.Z` | Blocks updating and deleting version tags, with no bypass. |
+| Tag ruleset for creating `vX.Y.Z` | Restricts creating version tags to repository administrators. A tag selects the `release.yml` that runs and is what Dependabot offers to consumers, so no other credential with write access (the dist build App, the deploy key, a workflow's `GITHUB_TOKEN`) may add one. It is a separate ruleset so that its bypass does not extend to updating or deleting. |
 | Tag ruleset for the floating major tags | Restricts creating, updating and deleting `vX` tags to its bypass list, which should hold deploy keys only so that the `release` job is the one way to move them. The `GITHUB_TOKEN` is not on it. |
 
 To create or rotate the deploy key:
