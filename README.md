@@ -236,6 +236,7 @@ The `release` job runs no code from the repository or its dependencies; the buil
 | Tag ruleset for `vX.Y.Z` | Blocks updating and deleting version tags, with no bypass. |
 | Tag ruleset for creating `vX.Y.Z` | Restricts creating version tags to repository administrators. A tag selects the `release.yml` that runs and is what Dependabot offers to consumers, so no other credential with write access (the dist build App, the release App, a workflow's `GITHUB_TOKEN`) may add one. It is a separate ruleset so that its bypass does not extend to updating or deleting. |
 | Tag ruleset for the floating major tags | Restricts creating, updating and deleting `vX` tags to its bypass list, which should hold the release App only so that the `release` job is the one way to move them. The `GITHUB_TOKEN` is not on it. |
+| Tag ruleset for all other tags | Restricts creating any tag outside `v*` to repository administrators. Dependabot reads a bare version tag such as `1.9.9` as a release in the same series as `v1.0.0` and offers its commit to consumers that pin the action by SHA, so the credentials that cannot create a `v` tag must not be able to create one of these either. |
 
 To create the release App (an organization owner does this once):
 
