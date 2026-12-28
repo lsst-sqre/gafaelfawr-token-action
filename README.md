@@ -167,7 +167,7 @@ pnpm build            # bundle to dist/ via esbuild (scripts/build.mjs)
 
 The repository commits the bundled `dist/`, because GitHub runs the action straight from the repository. CI rebuilds it and runs `git diff --exit-code` to fail PRs that haven't been updated.
 
-CI also runs an end-to-end smoke test (`token-smoke-test` in `ci.yml`): it executes the action from the checkout's committed `dist/` against roundtable-dev's Gafaelfawr, then presents the token to Gafaelfawr's `token-info` route to check that it authenticates as this repository's bot user with the scopes and expiration the action reported. It depends on a GitHub project for `lsst-sqre/gafaelfawr-token-action` registered in roundtable-dev's Gafaelfawr, but not on which scopes that project grants. Fork PRs skip the job because they never receive an ID token.
+CI also runs an end-to-end smoke test (`token-smoke-test` in `ci.yml`): it executes the action from the checkout's committed `dist/` against roundtable-dev's Gafaelfawr, then presents the token to Gafaelfawr's `token-info` route to check that it authenticates as this repository's bot user with the scopes and expiration the action reported. It depends on a GitHub project for `lsst-sqre/gafaelfawr-token-action` registered in roundtable-dev's Gafaelfawr, but not on which scopes that project grants. Fork PRs skip the job because they never receive an ID token. Dependabot PRs skip it as well: their `dist/` has just been rebuilt from updated dependencies that nobody has reviewed, and the job can request an ID token. The updated bundle gets its end-to-end run on `main` after the merge, and again on the pull request that prepares the next release.
 
 ### Dist build GitHub App
 
@@ -175,7 +175,7 @@ One Dependabot automation workflow authenticates as a GitHub App rather than the
 
 - **`dependabot-build.yml`** rebuilds `dist/` on a Dependabot PR and pushes the result back to the PR branch. The push is made with the App token so that it re-triggers CI, which a `GITHUB_TOKEN` push would not. The build and the push are separate jobs: `rebuild-dist` runs the freshly bumped dependencies with a read-only token and no secrets, and `push-dist` mints the App token and commits the uploaded bundle without running any dependency code.
 
-Dependabot PRs are not merged automatically. Once CI is green a maintainer reviews the update, including the rebuilt `dist/`, and merges it.
+Dependabot PRs are not merged automatically. Once CI is green a maintainer reviews the update, including the rebuilt `dist/`, and merges it. `token-smoke-test` is skipped on these PRs, so check that it passes in the `CI` run on `main` after the merge: that is the first end-to-end run of the updated bundle.
 
 **Required configuration.** The App is identified by a non-sensitive client ID and authenticated with a private key:
 
