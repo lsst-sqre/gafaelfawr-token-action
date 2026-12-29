@@ -28,25 +28,34 @@ name: Rebuild dist/ for Dependabot PRs
 #   The artifact is treated as untrusted data: it is extracted outside the
 #   workspace and checked (regular, non-hidden files only) before the App
 #   token exists, then copied over a cleared dist/.
-#   What this does NOT protect: the *content* of the bundle. A compromised
-#   dependency can still emit a malicious dist/, which is then committed and
-#   (for minor/patch updates) auto-merged; reviewing that remains the job of
-#   the Dependabot cooldown, the lockfile, and whoever cuts the next release.
+#   What this does NOT protect: the *content* of the bundle. The rebuilt dist/
+#   is produced by the updated dependencies, so it is committed unreviewed.
+#   Nothing merges a Dependabot PR automatically: reviewing the dependency
+#   update and the dist/ diff is the job of whoever merges the PR, backed by
+#   the Dependabot cooldown and the lockfile.
+# - Runs for npm updates only. On a `github-actions` update both jobs are
+#   skipped, so the updated actions never run with the App private key
+#   before a maintainer has reviewed and merged them (see `rebuild-dist`).
 #
 # IMPORTANT: Dependabot credential requirements
 # - GitHub isolates Dependabot-triggered workflows: only Dependabot *secrets*
 #   are exposed, but Actions *configuration variables* (the `vars` context) ARE
 #   available (GitHub enabled this for the dependabot actor in March 2023). So:
-#     * CI_GH_APP_PRIVATE_KEY must be a DEPENDABOT SECRET here (it's sensitive).
-#       It must ALSO exist as an Actions secret for dependabot-auto-merge.yml,
-#       which runs in workflow_run context and cannot read Dependabot secrets.
-#     * CI_GH_APP_CLIENT_ID is read from `vars` — store it as a repository (or
-#       org) configuration VARIABLE, not a secret (a non-sensitive identifier).
+#     * DIST_BUILD_APP_PRIVATE_KEY must be a DEPENDABOT SECRET here (it's
+#       sensitive). No other workflow reads it, so it is not needed as an
+#       Actions secret.
+#     * DIST_BUILD_APP_CLIENT_ID is read from `vars` — store it as a repository
+#       configuration VARIABLE, not a secret (a non-sensitive identifier).
 # - Pushing the rebuilt bundle with the App token (rather than the default
-#   GITHUB_TOKEN) is what gives the new commit a fresh CI run and lets
-#   dependabot-auto-merge proceed; a GITHUB_TOKEN push would not re-trigger CI.
-# - CI_GH_APP_CLIENT_ID / CI_GH_APP_PRIVATE_KEY are the lsst-sqre org App
-#   variable/secret names, provisioned on this repository.
+#   GITHUB_TOKEN) is what gives the new commit a fresh CI run; a GITHUB_TOKEN
+#   push would not re-trigger CI.
+# - The App is dedicated to this job: it is installed on this repository
+#   only and holds the Contents (read and write) permission and nothing else.
+#   It is not on any ruleset's bypass list, so it cannot create, move or
+#   delete a version tag (`vX.Y.Z`) or a floating major tag (`vX`).
+#   Do not substitute an App that is shared with other repositories or
+#   services. See "Dist build GitHub App" in README.md.
+# - The App token is requested with `contents: write` on this repository only.
 
 # No GITHUB_TOKEN permissions by default; each job declares what it needs.
 # The push is made with the App token, not the GITHUB_TOKEN.
@@ -65,8 +74,18 @@ jobs:
     # a genuine Dependabot-triggered push. On a maintainer's push or this
     # workflow's own App-token rebuild push, the actor isn't dependabot[bot], so
     # the workflow skips cleanly instead of failing on the Dependabot-only
-    # CI_GH_APP_PRIVATE_KEY secret being unavailable.
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
+    # DIST_BUILD_APP_PRIVATE_KEY secret being unavailable.
+    #
+    # Branch check: only npm updates (`dependabot/npm_and_yarn/...`) can change
+    # dist/. A `github-actions` update changes the actions that this workflow
+    # itself uses, and a pull_request run takes the workflow file from the
+    # pull request, so without this check the newly bumped, unreviewed
+    # actions would run in `push-dist` beside the App private key. They run
+    # there only after a maintainer has merged the update.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]'
+      && startsWith(github.event.pull_request.head.ref, 'dependabot/npm_and_yarn/')
     permissions:
       contents: read
     steps:
@@ -75,14 +94,14 @@ jobs:
       # still belongs to the branch head. No credentials are left in
       # .git/config for the build to find.
       - name: Checkout PR head commit
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: pnpm
@@ -94,7 +113,7 @@ jobs:
         run: pnpm build
 
       - name: Upload rebuilt dist/
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/
@@ -107,7 +126,10 @@ jobs:
     needs: rebuild-dist
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]'
+      && startsWith(github.event.pull_request.head.ref, 'dependabot/npm_and_yarn/')
     # Everything here authenticates with the App token; same-run artifact
     # downloads don't use the GITHUB_TOKEN.
     permissions: {}
@@ -119,26 +141,32 @@ jobs:
       # This job is Dependabot-triggered, so it reads the Dependabot secret.
       - name: Show App private key fingerprint
         env:
-          PRIVATE_KEY: ${{ secrets.CI_GH_APP_PRIVATE_KEY }}
+          PRIVATE_KEY: ${{ secrets.DIST_BUILD_APP_PRIVATE_KEY }}
           SECRET_STORE: Dependabot
         run: |
           set -o pipefail
           if [ -z "$PRIVATE_KEY" ]; then
-            echo "::error::CI_GH_APP_PRIVATE_KEY is not set in this repository's $SECRET_STORE secrets."
+            echo "::error::DIST_BUILD_APP_PRIVATE_KEY is not set in this repository's $SECRET_STORE secrets."
             exit 1
           fi
-          fingerprint=$(printf '%s\n' "$PRIVATE_KEY" \
-            | openssl rsa -pubout -outform DER 2>/dev/null \
-            | openssl sha256 -binary | openssl base64)
-          echo "CI_GH_APP_PRIVATE_KEY ($SECRET_STORE secret) fingerprint: SHA256:$fingerprint"
-          echo "\`CI_GH_APP_PRIVATE_KEY\` ($SECRET_STORE secret) fingerprint: \`SHA256:$fingerprint\`" >> "$GITHUB_STEP_SUMMARY"
+          # Informational only: a key that openssl cannot read here (for
+          # example one stored with escaped newlines) may still be accepted
+          # by create-github-app-token, so warn and carry on.
+          if fingerprint=$(printf '%s\n' "$PRIVATE_KEY" \
+            | openssl rsa -pubout -outform DER \
+            | openssl sha256 -binary | openssl base64); then
+            echo "DIST_BUILD_APP_PRIVATE_KEY ($SECRET_STORE secret) fingerprint: SHA256:$fingerprint"
+            echo "\`DIST_BUILD_APP_PRIVATE_KEY\` ($SECRET_STORE secret) fingerprint: \`SHA256:$fingerprint\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Could not compute the fingerprint of DIST_BUILD_APP_PRIVATE_KEY ($SECRET_STORE secret): openssl could not read it as a PEM private key (see its error above). Continuing, because this step is informational."
+          fi
 
       # Fetch and vet the untrusted artifact BEFORE the App token is minted.
       # It is extracted into an empty directory outside the workspace, so
       # nothing it contains lands in the checkout except by the explicit copy
       # below.
       - name: Download rebuilt dist/
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: ${{ runner.temp }}/dist-artifact
@@ -163,10 +191,13 @@ jobs:
 
       - name: Generate GitHub App token
         id: token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ vars.CI_GH_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CI_GH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.DIST_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DIST_BUILD_APP_PRIVATE_KEY }}
+          # Limit the token to what the push needs. Without `owner` or
+          # `repositories` it is already scoped to this repository.
+          permission-contents: write
 
       - name: Resolve App bot user id
         id: app-user
@@ -181,7 +212,7 @@ jobs:
       # The App token is persisted in this checkout so `git push` works. That
       # is safe only because no dependency code runs in this job.
       - name: Checkout PR branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.ref }}

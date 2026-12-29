@@ -20,8 +20,8 @@ updates:
       actions:
         patterns:
           - "*"
-        # Restrict the group to minor/patch so a major never lands inside it and
-        # blocks the group's auto-merge; majors split out as individual PRs.
+        # Restrict the group to minor/patch so a major never lands inside it;
+        # majors split out as individual PRs that are reviewed on their own.
         update-types:
           - "minor"
           - "patch"
@@ -32,6 +32,11 @@ updates:
       interval: "monthly"
       time: "03:00"
       timezone: "America/New_York"
+    # Dependabot passes the cooldown to pnpm as `minimum-release-age`, and pnpm
+    # applies it to every package it resolves, including those already in
+    # pnpm-lock.yaml. After the lockfile is refreshed by hand, this update job
+    # fails with ERR_PNPM_NO_MATCHING_VERSION until the newest package in the
+    # lockfile is older than the cooldown, then recovers on its own.
     cooldown:
       default-days: 5
       semver-patch-days: 3

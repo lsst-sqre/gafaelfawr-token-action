@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    # Full version tags only, so that moving a floating major tag (`v1`) does
+    # not start a second run for the same commit.
+    tags: ['v*.*.*']
   pull_request:
 
 permissions:
@@ -14,11 +16,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: pnpm
@@ -56,9 +60,20 @@ jobs:
   # it requests every scope of the project and checks that the action reports
   # the scopes Gafaelfawr says the token has. Fork PRs never receive an ID
   # token, so they are skipped.
+  #
+  # Dependabot pull requests are skipped too. Their dist/ has just been
+  # rebuilt from the updated dependencies and nobody has reviewed it yet, so
+  # it must not run in a job that can request an ID token. The check is on the
+  # pull request's author, not the actor, so a maintainer's push to a
+  # Dependabot branch does not turn the job back on. The bundle gets its
+  # end-to-end run on `main` after the merge, and on the pull request that
+  # prepares the next release.
   token-smoke-test:
     needs: build
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -68,7 +83,9 @@ jobs:
       BASE_URL: https://roundtable-dev.lsst.cloud
       BOT_USERNAME: bot-gh-lsst-sqre-gafaelfawr-token-action
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Get a Gafaelfawr token from roundtable-dev
         id: gafaelfawr

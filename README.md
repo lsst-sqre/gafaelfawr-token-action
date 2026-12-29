@@ -22,7 +22,7 @@ jobs:
 
       - name: Get a Gafaelfawr token
         id: gafaelfawr
-        uses: lsst-sqre/gafaelfawr-token-action@v1
+        uses: lsst-sqre/gafaelfawr-token-action@3a6b364dc51542333a0f0f556b4951d3c41629f0 # v1.0.0
         with:
           base-url: https://roundtable.lsst.cloud
           scopes: exec:linkcheck
@@ -38,12 +38,42 @@ jobs:
 No token or secret is stored in the repository.
 The repository must be registered with the environment's Gafaelfawr first (see [Requirements](#requirements)).
 
+The examples pin the action to the commit of a release rather than to a tag (see [Pinning the action](#pinning-the-action)).
+
 The token can also be passed to another action through its inputs:
 
 ```yaml
       - uses: example/some-action@v1
         with:
           token: ${{ steps.gafaelfawr.outputs.token }}
+```
+
+## Pinning the action
+
+Reference the action by the full commit SHA of a release, with the version in a trailing comment:
+
+```yaml
+- uses: lsst-sqre/gafaelfawr-token-action@3a6b364dc51542333a0f0f556b4951d3c41629f0 # v1.0.0
+```
+
+The step runs in a job that holds `id-token: write`, so it should run exactly the code that was reviewed for that release. A commit SHA names one immutable commit. The floating major tag (`v1`) moves with every release, and `lsst-sqre/gafaelfawr-token-action@v1` picks up each new release without a change in your repository.
+
+The SHA of each release is the commit its `vX.Y.Z` tag points to, shown on the [releases page](https://github.com/lsst-sqre/gafaelfawr-token-action/releases) and by:
+
+```sh
+gh api repos/lsst-sqre/gafaelfawr-token-action/commits/v1.0.0 --jq .sha
+```
+
+Let Dependabot keep the pin current. With the version comment in place it updates the SHA and the comment together:
+
+```yaml
+# .github/dependabot.yml
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
 ```
 
 ## Inputs
@@ -57,7 +87,7 @@ The token can also be passed to another action through its inputs:
 Request only the scopes that the job needs, so that a token that leaks from one job cannot be used for everything the repository is allowed to do:
 
 ```yaml
-      - uses: lsst-sqre/gafaelfawr-token-action@v1
+      - uses: lsst-sqre/gafaelfawr-token-action@3a6b364dc51542333a0f0f556b4951d3c41629f0 # v1.0.0
         id: gafaelfawr
         with:
           base-url: https://roundtable.lsst.cloud
@@ -137,27 +167,42 @@ pnpm build            # bundle to dist/ via esbuild (scripts/build.mjs)
 
 The repository commits the bundled `dist/`, because GitHub runs the action straight from the repository. CI rebuilds it and runs `git diff --exit-code` to fail PRs that haven't been updated.
 
-CI also runs an end-to-end smoke test (`token-smoke-test` in `ci.yml`): it executes the action from the checkout's committed `dist/` against roundtable-dev's Gafaelfawr, then presents the token to Gafaelfawr's `token-info` route to check that it authenticates as this repository's bot user with the scopes and expiration the action reported. It depends on a GitHub project for `lsst-sqre/gafaelfawr-token-action` registered in roundtable-dev's Gafaelfawr, but not on which scopes that project grants. Fork PRs skip the job because they never receive an ID token.
+CI also runs an end-to-end smoke test (`token-smoke-test` in `ci.yml`): it executes the action from the checkout's committed `dist/` against roundtable-dev's Gafaelfawr, then presents the token to Gafaelfawr's `token-info` route to check that it authenticates as this repository's bot user with the scopes and expiration the action reported. It depends on a GitHub project for `lsst-sqre/gafaelfawr-token-action` registered in roundtable-dev's Gafaelfawr, but not on which scopes that project grants. Fork PRs skip the job because they never receive an ID token. Dependabot PRs skip it as well: their `dist/` has just been rebuilt from updated dependencies that nobody has reviewed, and the job can request an ID token. The updated bundle gets its end-to-end run on `main` after the merge, and again on the pull request that prepares the next release.
 
-### Dependabot automation (Rubin Squarebot)
+### Dist build GitHub App
 
-The Dependabot automation workflows authenticate as the [**Rubin Squarebot** GitHub App](https://github.com/apps/rubin-squarebot) rather than the default `GITHUB_TOKEN`:
+One Dependabot automation workflow authenticates as a GitHub App rather than the default `GITHUB_TOKEN`. The App is dedicated to this repository: it is installed here only and holds the **Contents: Read and write** repository permission and nothing else. The workflow mints a short-lived App token via [`actions/create-github-app-token`](https://github.com/actions/create-github-app-token), limited to `contents: write` on this repository:
 
-- **`dependabot-build.yml`** rebuilds `dist/` on a Dependabot PR and pushes the result back to the PR branch. The push is made with the App token so that it re-triggers CI, which a `GITHUB_TOKEN` push would not.
-- **`dependabot-label.yml`** labels each Dependabot PR with its semver update type.
-- **`dependabot-auto-merge.yml`** enables squash auto-merge for patch and minor Dependabot PRs once CI is green.
+- **`dependabot-build.yml`** rebuilds `dist/` on a Dependabot PR that updates npm dependencies and pushes the result back to the PR branch. It does not run on `github-actions` updates, which cannot change `dist/`, so that an updated action is never run beside the App's private key before a maintainer has reviewed it. The push is made with the App token so that it re-triggers CI, which a `GITHUB_TOKEN` push would not. The build and the push are separate jobs: `rebuild-dist` runs the freshly bumped dependencies with a read-only token and no secrets, and `push-dist` mints the App token and commits the uploaded bundle without running any dependency code.
 
-The App is identified by a non-sensitive client ID and authenticated with a private key:
+Dependabot PRs are not merged automatically. Once CI is green a maintainer reviews the update, including the rebuilt `dist/`, and merges it. `token-smoke-test` is skipped on these PRs, so check that it passes in the `CI` run on `main` after the merge: that is the first end-to-end run of the updated bundle.
+
+**Required configuration.** The App is identified by a non-sensitive client ID and authenticated with a private key:
 
 | Name | Kind | Used by |
 | ---- | ---- | ------- |
-| `CI_GH_APP_CLIENT_ID` | Actions **variable** | both workflows |
-| `CI_GH_APP_PRIVATE_KEY` | **Dependabot** secret | `dependabot-build.yml` (Dependabot `pull_request` context) |
-| `CI_GH_APP_PRIVATE_KEY` | **Actions** secret | `dependabot-auto-merge.yml` (`workflow_run` context, which cannot read Dependabot secrets) |
+| `DIST_BUILD_APP_CLIENT_ID` | Actions **variable** (`vars`) | `dependabot-build.yml` (variables are available in Dependabot-triggered runs) |
+| `DIST_BUILD_APP_PRIVATE_KEY` | **Dependabot** secret | `dependabot-build.yml` (Dependabot `pull_request` context) |
 
-The private key must be stored in both secret stores under the same name.
+The private key is stored only in the Dependabot secret store, which is the one a Dependabot-triggered workflow reads. No workflow reads it from the Actions secret store.
 
-To tell which of the App's keys this repository holds, both workflows start with a "Show App private key fingerprint" step that prints the key's fingerprint to the job log and summary. It is the same `SHA256:…` value that GitHub lists for each private key on the App's settings page, so a key can be matched there when it needs to be revoked or rotated. The fingerprint is a hash of the public half of the key and is not sensitive. The two workflows read different secret stores, so differing fingerprints mean the stores are out of sync.
+Keep the App to this one job. Do not install it on other repositories, do not give it further permissions, and do not add it to a ruleset's bypass list: the floating `vX` tag is moved by a separate release App whose key is held by the `release` environment (see [Release configuration](#release-configuration)), not by this App. Do not point the workflow at an App that is shared with other repositories or services.
+
+To create the App (an organization owner does this once):
+
+1. In the organization settings, open **Developer settings > GitHub Apps > New GitHub App**.
+2. Give it a name that says what it is for, such as `gafaelfawr-token-action-dist-build`, and use this repository's URL as the homepage. Turn the webhook off.
+3. Under **Repository permissions**, set **Contents** to **Read and write**. Leave everything else at **No access**.
+4. Choose **Only on this account**, create the App, and generate a private key.
+5. Install the App on the organization with **Only select repositories**, selecting this repository alone.
+6. Store the configuration, then delete the downloaded key file:
+
+   ```sh
+   gh variable set DIST_BUILD_APP_CLIENT_ID --repo lsst-sqre/gafaelfawr-token-action --body '<client id from the App settings page>'
+   gh secret set DIST_BUILD_APP_PRIVATE_KEY --repo lsst-sqre/gafaelfawr-token-action --app dependabot < <downloaded key>.pem
+   ```
+
+The `push-dist` job starts with a "Show App private key fingerprint" step that prints the SHA256 fingerprint of the key it read, in the log and the job summary. It is the same `SHA256:…` value that GitHub lists for each private key on the App's settings page, so a key can be matched there when it needs to be revoked or rotated. The fingerprint is a hash of the public half of the key and is not sensitive.
 
 ### Releasing
 
@@ -170,9 +215,45 @@ Changelog fragments accumulate in `changelog.d/` as work merges, and are collect
    uvx scriv collect --version X.Y.Z
    ```
 
-   This moves the fragments into a new `## X.Y.Z (date)` section at the top of `CHANGELOG.md` and deletes them. Review and edit the section as needed, then commit and merge to `main`.
-3. Tag `vX.Y.Z` on `main` and push the tag. The `Release` workflow:
-   - rebuilds and verifies that `dist/` matches `src/`;
-   - verifies that no uncollected fragments remain in `changelog.d/` and that `CHANGELOG.md` has a non-empty `## X.Y.Z` section, failing the release otherwise;
-   - updates the floating `vX` tag via `nowactions/update-majorver`;
-   - creates a GitHub Release using that section as the notes.
+   This moves the fragments into a new `## X.Y.Z (date)` section at the top of `CHANGELOG.md` and deletes them. Review and edit the section as needed, then open a pull request. Wait for its `token-smoke-test` check before merging to `main`: Dependabot PRs skip that job, so this is the end-to-end test of the dependency updates in the release.
+3. Tag `vX.Y.Z` on `main` and push the tag with `git`, naming the commit so that it does not depend on what is checked out (`git fetch origin && git tag vX.Y.Z origin/main && git push origin vX.Y.Z`). The tag must have exactly that form and point to a commit on `main`, and only a repository administrator can create it. A version tag cannot be moved or deleted afterwards, so a tag on the wrong commit uses up that version. Do not create the tag by publishing a release from the Releases page: that release is public and permanent before `verify` or the approval has happened. The `Release` workflow then runs two jobs:
+   - `verify` rebuilds and verifies that `dist/` matches `src/`, and verifies that no uncollected fragments remain in `changelog.d/` and that `CHANGELOG.md` has a non-empty `## X.Y.Z` section, failing the release otherwise;
+   - `release` waits for approval in the `release` environment, then moves the floating `vX` tag to the tagged commit and creates a GitHub Release using the changelog section as the notes. It moves `vX` forward only: it stops if `vX` points to a commit that is not an ancestor of the tagged one, so approving an older release late, or re-running an old run, cannot take `vX` back. If a GitHub Release already exists for the tag, the job leaves it as it is and still moves `vX`.
+4. Approve the `release` job from the workflow run page (**Review deployments**).
+5. Update the pinned SHA in this README's examples to the new release.
+
+Release tags are permanent: a tag ruleset blocks moving or deleting `vX.Y.Z` tags, and releases are immutable. If a release is wrong, fix it in a new version.
+
+#### Release configuration
+
+The `release` job runs no code from the repository or its dependencies; the build and the checks happen in `verify`, which has a read-only token and no secrets. The pieces it depends on are repository settings:
+
+| Setting | Purpose |
+| ------- | ------- |
+| `release` environment | Required reviewer, no administrator bypass, deployments limited to `v*.*.*` tags. |
+| `RELEASE_APP_CLIENT_ID` variable and `RELEASE_APP_PRIVATE_KEY` secret of the `release` environment | Client ID and private key of the release GitHub App, used only to push the floating `vX` tag. The key is readable only by a job running in the environment, so only after approval. |
+| Release GitHub App | Dedicated to the `release` job: installed on this repository only, with the **Contents: Read and write** repository permission and nothing else. It is a different App from the [dist build App](#dist-build-github-app), whose key is readable without an approval. |
+| Tag ruleset for `vX.Y.Z` | Blocks updating and deleting version tags, with no bypass. |
+| Tag ruleset for creating `vX.Y.Z` | Restricts creating version tags to repository administrators. A tag selects the `release.yml` that runs and is what Dependabot offers to consumers, so no other credential with write access (the dist build App, the release App, a workflow's `GITHUB_TOKEN`) may add one. It is a separate ruleset so that its bypass does not extend to updating or deleting. |
+| Tag ruleset for the floating major tags | Restricts creating, updating and deleting `vX` tags to its bypass list, which should hold the release App only so that the `release` job is the one way to move them. The `GITHUB_TOKEN` is not on it. |
+| Tag ruleset for all other tags | Restricts creating any tag outside `v*` to repository administrators. Dependabot reads a bare version tag such as `1.9.9` as a release in the same series as `v1.0.0` and offers its commit to consumers that pin the action by SHA, so the credentials that cannot create a `v` tag must not be able to create one of these either. |
+
+To create the release App (an organization owner does this once):
+
+1. In the organization settings, open **Developer settings > GitHub Apps > New GitHub App**.
+2. Name it `gafaelfawr-token-action-release` and use this repository's URL as the homepage. Turn the webhook off.
+3. Under **Repository permissions**, set **Contents** to **Read and write**. Leave everything else at **No access**.
+4. Choose **Only on this account**, create the App, and generate a private key.
+5. Install the App on the organization with **Only select repositories**, selecting this repository alone.
+6. Store the configuration in the `release` environment, then delete the downloaded key file:
+
+   ```sh
+   gh variable set RELEASE_APP_CLIENT_ID --repo lsst-sqre/gafaelfawr-token-action --env release --body '<client id from the App settings page>'
+   gh secret set RELEASE_APP_PRIVATE_KEY --repo lsst-sqre/gafaelfawr-token-action --env release < <downloaded key>.pem
+   ```
+
+7. Add the App to the bypass list of the tag ruleset for the floating major tags (**Settings > Rules > Rulesets**), and to no other ruleset.
+
+Do not reuse the dist build App for releases, and do not install the release App anywhere else: a ruleset bypass applies to the whole App, so every key of an App on the bypass list can move `vX`.
+
+To rotate the key, generate a new private key on the App's settings page, store it with the `gh secret set` command above, then delete the old key on the same page and the downloaded file.
