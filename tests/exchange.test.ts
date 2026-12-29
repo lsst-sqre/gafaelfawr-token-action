@@ -23,7 +23,7 @@ const ENV = {
 
 const server = setupServer();
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
 // By default the environment publishes no discovery document, so the action
 // falls back to the conventional Gafaelfawr path that EXCHANGE_URL uses.
 beforeEach(() => {
