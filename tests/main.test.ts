@@ -47,7 +47,7 @@ let workDir = '';
 let outputFile = '';
 
 beforeAll(async () => {
-  server.listen({ onUnhandledRequest: 'bypass' });
+  server.listen({ onUnhandledFrame: 'bypass' });
   await new Promise<void>((resolve) => github.listen(0, '127.0.0.1', resolve));
   workDir = await mkdtemp(join(tmpdir(), 'gafaelfawr-token-action-test-'));
 });
