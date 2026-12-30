@@ -208,7 +208,7 @@ The `push-dist` job starts with a "Show App private key fingerprint" step that p
 
 Changelog fragments accumulate in `changelog.d/` as work merges, and are collected into `CHANGELOG.md` with [scriv](https://scriv.readthedocs.io) as a prerequisite of each release. The scriv configuration lives in `changelog.d/scriv.ini`.
 
-1. Each PR adds a `changelog.d/<date>_<topic>.md` fragment summarizing its change (`uvx scriv create` scaffolds one from the template).
+1. Each PR adds a `changelog.d/<date>_<topic>.md` fragment summarizing its change (`uvx scriv create` scaffolds one from the template). Dependabot PRs do not: their updates are written into the changelog when the release is prepared. `.claude/skills/release/scripts/unreleased.sh` lists each bundled package whose version changed since the last release.
 2. When ready to release, on a branch run:
 
    ```sh
@@ -220,7 +220,9 @@ Changelog fragments accumulate in `changelog.d/` as work merges, and are collect
    - `verify` rebuilds and verifies that `dist/` matches `src/`, and verifies that no uncollected fragments remain in `changelog.d/` and that `CHANGELOG.md` has a non-empty `## X.Y.Z` section, failing the release otherwise;
    - `release` waits for approval in the `release` environment, then moves the floating `vX` tag to the tagged commit and creates a GitHub Release using the changelog section as the notes. It moves `vX` forward only: it stops if `vX` points to a commit that is not an ancestor of the tagged one, so approving an older release late, or re-running an old run, cannot take `vX` back. If a GitHub Release already exists for the tag, the job leaves it as it is and still moves `vX`.
 4. Approve the `release` job from the workflow run page (**Review deployments**).
-5. Update the pinned SHA in this README's examples to the new release.
+5. Update the pinned SHA in this README's examples to the new release, on a pull request. `.claude/skills/release/scripts/pin-readme.sh vX.Y.Z` rewrites them.
+
+The `release` skill in `.claude/skills/release/` takes Claude Code through these steps, and its `check-release.sh X.Y.Z` script runs the changelog checks of the `verify` job before the tag is pushed.
 
 Release tags are permanent: a tag ruleset blocks moving or deleting `vX.Y.Z` tags, and releases are immutable. If a release is wrong, fix it in a new version.
 
