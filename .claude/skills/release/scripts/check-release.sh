@@ -111,9 +111,11 @@ while read -r name before after; do
     continue
   fi
   # A package that is no longer bundled (-) has no new version to name. A
-  # package bundled in more than one version has each of them named.
+  # package can be bundled in more than one version: each version that is
+  # new in the bundle is named, and one that did not change need not be.
   [ "$after" != "-" ] || continue
   for wanted in ${after//,/ }; do
+    case ",$before," in *",$wanted,"*) continue ;; esac
     if ! printf '%s\n' "$lines" | grep -Eq "(^|[^0-9.])v?${wanted//./\\.}([^0-9.]|\\.?\$|\\.[^0-9])"; then
       fail "The '## $version' section mentions \`$name\` but not its new version, $wanted ($before -> $after)."
     fi
