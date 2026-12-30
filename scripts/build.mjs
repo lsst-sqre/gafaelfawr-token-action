@@ -11,7 +11,7 @@
  *   dist/index.js       entry stub: enables source maps, then imports main.js
  *   dist/main.js        ESM bundle (matches root "type":"module")
  *   dist/main.js.map    source map for runtime stack traces
- *   dist/licenses.txt   aggregated third-party license texts
+ *   dist/licenses.txt   license texts of every bundled third-party package
  *   dist/package.json   {"type":"module"} marker
  *
  * Why the stub: action stack traces should point at the .ts sources. Node has
@@ -23,21 +23,24 @@
  * *dynamic* import so the bundle is compiled with source maps already on.
  */
 
-import { rm, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import * as esbuild from 'esbuild';
-import license from 'esbuild-plugin-license';
+
+const BUNDLE = 'dist/main.js';
 
 // Own dist/ entirely so no stale artifacts linger between builds.
 await rm('dist', { recursive: true, force: true });
 
-await esbuild.build({
+const result = await esbuild.build({
   entryPoints: ['src/index.ts'],
   bundle: true,
   platform: 'node',
   target: 'node24',
   format: 'esm',
-  outfile: 'dist/main.js',
+  outfile: BUNDLE,
   sourcemap: true, // emits dist/main.js.map
+  metafile: true, // records which files went into the bundle, for the licenses
   // esbuild emits a `__require` shim for the bundled CJS deps that call
   // `require(...)` (e.g. undici reaching Node built-ins like `net`). In an ESM
   // output `require` is undefined, so the shim throws "Dynamic require of X is
@@ -47,35 +50,13 @@ await esbuild.build({
     js: [
       "import { createRequire as __createRequire } from 'node:module';",
       'const require = __createRequire(import.meta.url);',
+      '/*! gafaelfawr-token-action — bundled with esbuild; third-party licenses in dist/licenses.txt */',
     ].join('\n'),
   },
   legalComments: 'none', // third-party license texts go to dist/licenses.txt
-  plugins: [
-    license({
-      // esbuild-plugin-license always prepends a banner comment to the bundle
-      // (after our require shim). Its default template renders the broken
-      // `/*! gafaelfawr-token-action v0.0.0 |  */` (this package declares no
-      // license), so give it a clean, meaningful one that points at the
-      // license file.
-      banner:
-        '/*! gafaelfawr-token-action — bundled with esbuild; third-party licenses in dist/licenses.txt */',
-      // The plugin joins a relative file with esbuild's `outdir`; we use
-      // `outfile`, so name the path under dist/ explicitly.
-      thirdParty: {
-        output: {
-          file: 'dist/licenses.txt',
-          // A readable "name / license / full text" layout, sorted by package
-          // name (the plugin pre-sorts the dependency list).
-          template(dependencies) {
-            return `${dependencies
-              .map((d) => `${d.packageJson.name}\n${d.packageJson.license}\n${d.licenseText}`)
-              .join('\n\n')}\n`;
-          },
-        },
-      },
-    }),
-  ],
 });
+
+await writeFile('dist/licenses.txt', await thirdPartyLicenses(result.metafile));
 
 // Entry stub GitHub runs (action.yml `main: dist/index.js`). Enable Node's
 // built-in source-map support before the bundle is compiled (see file header
@@ -93,3 +74,75 @@ await writeFile(
 // dist is ESM (matches the root "type":"module"); write an explicit marker so
 // Node treats the bundle as a module regardless of context.
 await writeFile('dist/package.json', `${JSON.stringify({ type: 'module' }, null, 2)}\n`);
+
+/**
+ * The license texts of every third-party package with code in the bundle, in
+ * a readable "name / license / full text" layout, sorted by package name.
+ *
+ * The packages come from esbuild's metafile, which lists each file that went
+ * into the bundle. A package is located from the file's path (the directory
+ * after the last `node_modules/`), not from the nearest `package.json`: a
+ * package built with tshy ships a `dist/esm/package.json` that holds only
+ * `{"type":"module"}`, and a search for the nearest one stops there and never
+ * learns the package's name. `esbuild-plugin-license`, which this replaces,
+ * left such a package out without a warning.
+ *
+ * The build fails if a bundled package has no license file, so a package can
+ * not be left out of `dist/licenses.txt` without anyone noticing.
+ */
+async function thirdPartyLicenses(metafile) {
+  const roots = new Set();
+  for (const path of Object.keys(metafile.outputs[BUNDLE].inputs)) {
+    const root = packageRoot(path);
+    if (root !== undefined) {
+      roots.add(root);
+    }
+  }
+
+  // Two versions of a package are one entry when their license texts are the
+  // same, and separate entries when they differ.
+  const entries = new Map();
+  for (const root of roots) {
+    const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    const licenseFile = (await readdir(root))
+      .filter((name) => /licen[sc]e/i.test(name))
+      .sort()
+      .at(0);
+    if (typeof pkg.name !== 'string' || licenseFile === undefined) {
+      throw new Error(
+        `Cannot write dist/licenses.txt: the bundled package in ${root} has no ` +
+          `${typeof pkg.name === 'string' ? 'license file' : 'name in its package.json'}. ` +
+          'Every package in the bundle must be listed with its license text.',
+      );
+    }
+    const licenseText = await readFile(join(root, licenseFile), 'utf8');
+    const entry = `${pkg.name}\n${pkg.license}\n${licenseText}`;
+    entries.set(entry, pkg.name);
+  }
+
+  const sorted = [...entries].sort(([entryA, nameA], [entryB, nameB]) =>
+    nameA === nameB ? compare(entryA, entryB) : compare(nameA, nameB),
+  );
+  return `${sorted.map(([entry]) => entry).join('\n\n')}\n`;
+}
+
+/**
+ * The directory of the package that a bundled file belongs to, or `undefined`
+ * for one of this repository's own files. Metafile paths use forward slashes
+ * and are relative to the working directory.
+ */
+function packageRoot(path) {
+  const marker = 'node_modules/';
+  const at = path.lastIndexOf(marker);
+  if (at === -1) {
+    return undefined;
+  }
+  const [first, second] = path.slice(at + marker.length).split('/');
+  const name = first.startsWith('@') ? `${first}/${second}` : first;
+  return path.slice(0, at + marker.length) + name;
+}
+
+/** Order by code unit, the same on every system and locale. */
+function compare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
