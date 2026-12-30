@@ -24,18 +24,23 @@ fi
 ref="${1:-origin/main}"
 
 cd "$(git rev-parse --show-toplevel)"
-git fetch --quiet --tags origin
+# Origin's tags are read into a namespace of their own. The clone's own tags
+# are not used: a local tag can be stale or hand-made, and `git fetch --tags`
+# fails once the floating major tag has moved on origin.
+git fetch --quiet origin
+git fetch --quiet --prune origin '+refs/tags/v*:refs/origin-tags/v*'
 commit="$(git rev-parse --verify --quiet "${ref}^{commit}")" || {
   echo "::FAIL:: '$ref' is not a commit." >&2
   exit 1
 }
-last="$(git ls-remote --tags origin 'refs/tags/v*' | awk '{print $2}' |
-  sed -e 's|^refs/tags/||' -e 's|\^{}$||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
-  sort -u | sed 's/^v//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
+last="$(git for-each-ref --format='%(refname:strip=2)' refs/origin-tags/ |
+  grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' |
+  sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
 if [ -z "$last" ]; then
   echo "::FAIL:: origin has no vX.Y.Z tag to compare with." >&2
   exit 1
 fi
+last_ref="refs/origin-tags/v$last"
 last="v$last"
 
 # "name version" for each package in the bundle at a commit. pnpm names a
@@ -52,7 +57,7 @@ bundled() {
 # one version, so versions are compared as sets.
 changes="$(
   {
-    bundled "$last" | sed 's/^/old /'
+    bundled "$last_ref" | sed 's/^/old /'
     bundled "$commit" | sed 's/^/new /'
   } | awk '
     $1 == "old" { old[$2] = old[$2] (old[$2] ? "," : "") $3 }
@@ -75,7 +80,7 @@ fi
 
 fragments="$(git ls-tree --name-only "$commit" changelog.d/ |
   grep -Ev '^changelog\.d/(_.*|scriv\.ini)$' || true)"
-shipped="$(git diff --name-only "$last" "$commit" -- action.yml dist)"
+shipped="$(git diff --name-only "$last_ref" "$commit" -- action.yml dist)"
 
 echo "=== $ref ($commit) since $last ==="
 echo "Changelog fragments:"

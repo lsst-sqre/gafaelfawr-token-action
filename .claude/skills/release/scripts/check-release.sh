@@ -8,7 +8,8 @@
 # changelog checks are the ones the `verify` job of
 # .github/workflows/release.yml runs after the tag is pushed, when it is too
 # late to fix anything: keep the two in step. It also checks that the tag is
-# new, that the notes name each bundled package that changed, and CI.
+# new, that the notes name each bundled package that changed with its new
+# version, and CI.
 #
 # Prints the release notes and exits 0 if every check passes. Otherwise it
 # prints each failure as a ::FAIL:: line and exits 1.
@@ -23,7 +24,14 @@ fi
 tag="v$version"
 
 cd "$(git rev-parse --show-toplevel)" || exit 2
-git fetch --quiet --tags origin || { echo "::FAIL:: git fetch origin failed." >&2; exit 1; }
+# Origin's tags are read into a namespace of their own. The clone's own tags
+# are not used: a local tag can be stale or hand-made, and `git fetch --tags`
+# fails once the floating major tag has moved on origin.
+if ! git fetch --quiet origin ||
+  ! git fetch --quiet --prune origin '+refs/tags/v*:refs/origin-tags/v*'; then
+  echo "::FAIL:: git fetch origin failed." >&2
+  exit 1
+fi
 commit="$(git rev-parse --verify --quiet "${ref}^{commit}")" || {
   echo "::FAIL:: '$ref' is not a commit." >&2
   exit 1
@@ -40,8 +48,8 @@ echo "=== $tag at $ref ($commit) ==="
 
 # The tag is new, and is the highest version. A version tag cannot be moved
 # or deleted, so neither can be put right afterwards.
-tags="$(git ls-remote --tags origin 'refs/tags/v*' | awk '{print $2}' |
-  sed -e 's|^refs/tags/||' -e 's|\^{}$||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -u)"
+tags="$(git for-each-ref --format='%(refname:strip=2)' refs/origin-tags/ |
+  grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -u)"
 if printf '%s\n' "$tags" | grep -Fxq "$tag"; then
   fail "$tag already exists on origin."
 fi
@@ -88,14 +96,28 @@ if ! printf '%s' "$notes" | grep -q '[^[:space:]]'; then
 fi
 
 # Each bundled package that changed since the last release is named in the
-# notes. Dependabot pull requests add no changelog fragment, so their
-# updates reach the notes only if someone writes them in.
-packages="$("$(dirname "$0")/unreleased.sh" --packages "$commit")" || packages=''
+# notes, on a line that also gives its new version. Dependabot pull requests
+# add no changelog fragment, so their updates reach the notes only if someone
+# writes them in.
+packages="$("$(dirname "$0")/unreleased.sh" --packages "$commit")" || {
+  fail "unreleased.sh could not list the bundled packages that changed."
+  packages=''
+}
 while read -r name before after; do
   [ -n "$name" ] || continue
-  if ! printf '%s' "$notes" | grep -Fq "\`$name\`"; then
+  lines="$(printf '%s\n' "$notes" | grep -F "\`$name\`" || true)"
+  if [ -z "$lines" ]; then
     fail "The bundled package \`$name\` changed ($before -> $after) but the '## $version' section does not mention it."
+    continue
   fi
+  # A package that is no longer bundled (-) has no new version to name. A
+  # package bundled in more than one version has each of them named.
+  [ "$after" != "-" ] || continue
+  for wanted in ${after//,/ }; do
+    if ! printf '%s\n' "$lines" | grep -Eq "(^|[^0-9.])v?${wanted//./\\.}([^0-9.]|\\.?\$|\\.[^0-9])"; then
+      fail "The '## $version' section mentions \`$name\` but not its new version, $wanted ($before -> $after)."
+    fi
+  done
 done <<EOF
 $packages
 EOF
