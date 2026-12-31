@@ -40,8 +40,12 @@ That approval is the human check on the release.
    `### Other changes`), one entry per package: "The action bundles version
    6.30.0 of the `undici` package, up from 6.29.1." Name the package in
    backticks, give the version in the last release and the one now, and say
-   what a user of the action will notice, security fixes included. Do the
-   same for a shipped file that changed with no fragment to explain it.
+   what a user of the action will notice, security fixes included.
+   `check-release.sh` reads a version as belonging to one name: the name it
+   follows, or the name that a "version X of" leads up to. One version for
+   two names ("version 3.1.0 of `@actions/core` and `@actions/exec`") does
+   not pass. Do the same for a shipped file that changed with no fragment to
+   explain it.
 3. Choose the version from the fragments: a "Backwards-incompatible
    changes" entry is a new major version, a "New features" entry a minor
    one, anything else a patch. Run `uvx scriv collect --version X.Y.Z`, then
