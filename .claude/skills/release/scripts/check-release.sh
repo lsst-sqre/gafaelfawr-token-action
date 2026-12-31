@@ -8,8 +8,8 @@
 # changelog checks are the ones the `verify` job of
 # .github/workflows/release.yml runs after the tag is pushed, when it is too
 # late to fix anything: keep the two in step. It also checks that the tag is
-# new, that the notes name each bundled package that changed with its new
-# version, and CI.
+# new, that the notes name each bundled package that changed, with its new
+# version next to the name, and CI.
 #
 # Prints the release notes and exits 0 if every check passes. Otherwise it
 # prints each failure as a ::FAIL:: line and exits 1.
@@ -95,18 +95,82 @@ if ! printf '%s' "$notes" | grep -q '[^[:space:]]'; then
   fail "The '## $version' section of CHANGELOG.md is empty."
 fi
 
+# An extended regular expression that matches $1 as a whole version, not as
+# part of a longer one (1.2.3 does not match in 11.2.3 or in 1.2.30).
+version_re() {
+  printf '(^|[^0-9.])v?%s([^0-9.]|\\.?$|\\.[^0-9])' \
+    "$(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+}
+
+# The text that belongs to each mention of `$1` in the notes. A line is cut
+# at its names in backticks. The text between two names belongs to the name
+# before it, except for a closing "version X of [the]", which belongs to the
+# name after it. The text before the first name of a line and after its last
+# name belongs to that name. One line can name several packages, and two of
+# them can be at the same version, so a version that belongs to a neighbour
+# says nothing about this name. A version that is itself in backticks is
+# text, not a name.
+own_text() {
+  printf '%s\n' "$notes" | awk -v name="$1" '
+    # Cut the text between two names: `head` is for the name before it,
+    # `tail` for the name after it.
+    function cut(seg) {
+      if (match(seg, /(version[[:space:]]+)?v?[0-9][0-9A-Za-z.+!_-]*[[:space:]]+of[[:space:]]+(the[[:space:]]+)?$/)) {
+        head = substr(seg, 1, RSTART - 1)
+        tail = substr(seg, RSTART)
+      } else {
+        head = seg
+        tail = ""
+      }
+    }
+    {
+      # raw[2], raw[4], ... are the spans in backticks. A span that is a
+      # version is joined to the text on both sides of it.
+      n = split($0, raw, "`")
+      m = 1
+      part[1] = raw[1]
+      for (i = 2; i <= n; i += 2) {
+        if (i < n && raw[i] != name && raw[i] ~ /^v?[0-9][0-9A-Za-z.+!_-]*$/) {
+          part[m] = part[m] " " raw[i] " " raw[i + 1]
+        } else {
+          part[++m] = raw[i]
+          part[++m] = (i < n ? raw[i + 1] : "")
+        }
+      }
+      n = m
+      for (i = 2; i <= n; i += 2) {
+        if (part[i] != name) continue
+        if (i == 2) {
+          before = part[1]
+        } else {
+          cut(part[i - 1])
+          before = tail
+        }
+        if (i + 1 > n) {
+          after = ""
+        } else if (i + 2 > n) {
+          after = part[i + 1]
+        } else {
+          cut(part[i + 1])
+          after = head
+        }
+        print before " " after
+      }
+    }'
+}
+
 # Each bundled package that changed since the last release is named in the
-# notes, on a line that also gives its new version. Dependabot pull requests
-# add no changelog fragment, so their updates reach the notes only if someone
-# writes them in.
+# notes in backticks, with its new version in the text that belongs to the
+# name. Dependabot pull requests add no changelog fragment, so their updates
+# reach the notes only if someone writes them in.
 packages="$("$(dirname "$0")/unreleased.sh" --packages "$commit")" || {
   fail "unreleased.sh could not list the bundled packages that changed."
   packages=''
 }
 while read -r name before after; do
   [ -n "$name" ] || continue
-  lines="$(printf '%s\n' "$notes" | grep -F "\`$name\`" || true)"
-  if [ -z "$lines" ]; then
+  text="$(own_text "$name")"
+  if [ -z "$text" ]; then
     fail "The bundled package \`$name\` changed ($before -> $after) but the '## $version' section does not mention it."
     continue
   fi
@@ -116,8 +180,8 @@ while read -r name before after; do
   [ "$after" != "-" ] || continue
   for wanted in ${after//,/ }; do
     case ",$before," in *",$wanted,"*) continue ;; esac
-    if ! printf '%s\n' "$lines" | grep -Eq "(^|[^0-9.])v?${wanted//./\\.}([^0-9.]|\\.?\$|\\.[^0-9])"; then
-      fail "The '## $version' section mentions \`$name\` but not its new version, $wanted ($before -> $after)."
+    if ! printf '%s\n' "$text" | grep -Eq "$(version_re "$wanted")"; then
+      fail "The '## $version' section mentions \`$name\` but does not give its new version, $wanted, next to it ($before -> $after). Write the name followed by its version, or 'version $wanted of' before the name."
     fi
   done
 done <<EOF
